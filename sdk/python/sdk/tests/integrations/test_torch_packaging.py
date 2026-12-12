@@ -225,6 +225,32 @@ def test_exported_fresh_environment(
         )
 
 
+@pytest.mark.parametrize("style", ["tuple", "mapping"])
+@pytest.mark.parametrize("batch", [1, 2])
+def test_exported_examples_do_not_retain_sample_values(
+    style: str, batch: int, torch_project: LocalProject, artifact_path: str
+) -> None:
+    left = torch.full((batch, 2), 123.25)
+    right = torch.full((batch, 2), 456.75)
+    sample = (left, right) if style == "tuple" else {"left": left, "right": right}
+    ref = save_torch(PairModel().eval(), sample, format="exported", path=artifact_path)
+    with tarfile.open(ref.path) as archive:
+        member = next(name for name in archive.getnames() if name.endswith("model.pt2"))
+        file = archive.extractfile(member)
+        assert file is not None
+        program = torch.export.load(file)
+    args, kwargs = program.example_inputs
+    examples = args if style == "tuple" else tuple(kwargs.values())
+    assert len(examples) == 2
+    for example in examples:
+        assert torch.count_nonzero(example) == 0
+    torch.testing.assert_close(left, torch.full((batch, 2), 123.25))
+    torch.testing.assert_close(right, torch.full((batch, 2), 456.75))
+    module = program.module()
+    result = module(left, right) if style == "tuple" else module(left=left, right=right)
+    torch.testing.assert_close(result[0], left + right)
+
+
 def test_exported_gates(torch_project: LocalProject, artifact_path: str) -> None:
     with pytest.raises(ValueError, match="eval"):
         save_torch(
@@ -383,6 +409,26 @@ def test_cuda_oom_uses_meta(
     ):
         save_torch(model, torch.ones(2, 2), path=artifact_path)
     assert devices == ["cpu", "cuda", "meta"]
+
+
+@pytest.mark.parametrize(
+    "diagnostic",
+    [
+        "Tensor on device cpu is not on the expected device meta!",
+        "Expected all tensors to be on the same device, but found cpu and meta",
+        "Unhandled FakeTensor Device Propagation for aten.mm.default, "
+        "found two different devices meta, cpu",
+    ],
+)
+def test_device_mismatch_diagnostics_refused(diagnostic: str) -> None:
+    from luml.integrations.torch import packaging
+
+    with (
+        patch.object(torch.cuda, "is_available", return_value=False),
+        patch.object(packaging, "_run_copy", side_effect=RuntimeError(diagnostic)),
+        pytest.raises(ValueError, match="device of the input or.*parameter"),
+    ):
+        packaging._check_other_device("unused.pt", {}, "single")
 
 
 @pytest.mark.parametrize(

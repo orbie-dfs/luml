@@ -95,7 +95,12 @@ def _check_other_device(path: str, sample: dict, style: str) -> None:
             message = str(exc).lower()
             if "device" in message and any(
                 term in message
-                for term in ("expected device", "same device", "device mismatch")
+                for term in (
+                    "expected device",
+                    "same device",
+                    "device mismatch",
+                    "found two different devices",
+                )
             ):
                 raise ValueError(
                     "model creates tensors on a fixed device; create tensors on the "
@@ -152,6 +157,9 @@ def _export(path: str, sample: dict, style: str, outputs: dict, target: str) -> 
                     )
                 for name in expected:
                     torch.testing.assert_close(actual[name], expected[name])
+        # keep example shapes without bundling the sample values
+        for value in example.values():
+            value.zero_()
         torch.export.save(program, target)
     except Exception as exc:
         raise ValueError(
